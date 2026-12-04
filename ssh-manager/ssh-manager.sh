@@ -87,7 +87,9 @@ detect_os() {
     OS_NAME="Alpine Linux"
     OS_VER=$(cat /etc/alpine-release)
   elif [ -r /etc/os-release ]; then
+    # shellcheck disable=SC1091
     OS_NAME=$( . /etc/os-release 2>/dev/null; printf '%s' "${PRETTY_NAME:-Linux}" )
+    # shellcheck disable=SC1091
     OS_VER=$( . /etc/os-release 2>/dev/null; printf '%s' "${VERSION_ID:-}" )
   else
     OS_NAME=$(uname -s); OS_VER=$(uname -r)
@@ -195,8 +197,7 @@ validate_config() {
     warn "未找到 sshd 可执行文件，跳过语法校验"
     return 0
   fi
-  _out=$("$SSHD_BIN" -t -f "$CONFIG" 2>&1)
-  if [ $? -ne 0 ]; then
+  if ! _out=$("$SSHD_BIN" -t -f "$CONFIG" 2>&1); then
     err "sshd 配置语法校验失败："
     printf '%s\n' "$_out" >&2
     return 1
@@ -204,17 +205,24 @@ validate_config() {
   return 0
 }
 
-# 取某项生效值(如 passwordauthentication)，来自 sshd -T
+sshd_effective_dump() {
+  [ -x "$SSHD_BIN" ] || return 0
+  "$SSHD_BIN" -T -f "$CONFIG" 2>/dev/null || true
+}
+
+# 从 sshd -T 输出中取某项生效值；若已传入缓存 $2 则不重复调用 sshd -T
 effective() {
-  [ -x "$SSHD_BIN" ] || { printf ''; return 0; }
-  "$SSHD_BIN" -T -f "$CONFIG" 2>/dev/null \
-    | awk -v k="$1" 'tolower($1)==tolower(k){print $2; exit}'
+  _dump=${2:-}
+  [ -n "$_dump" ] || _dump=$(sshd_effective_dump)
+  [ -n "$_dump" ] || { printf ''; return 0; }
+  printf '%s\n' "$_dump" | awk -v k="$1" 'tolower($1)==tolower(k){print $2; exit}'
 }
 
 effective_ports() {
-  [ -x "$SSHD_BIN" ] || { printf ''; return 0; }
-  "$SSHD_BIN" -T -f "$CONFIG" 2>/dev/null \
-    | awk 'tolower($1)=="port"{printf "%s ", $2}'
+  _dump=${1:-}
+  [ -n "$_dump" ] || _dump=$(sshd_effective_dump)
+  [ -n "$_dump" ] || { printf ''; return 0; }
+  printf '%s\n' "$_dump" | awk 'tolower($1)=="port"{printf "%s ", $2}'
 }
 
 # 在单个文件中设置指令：替换所有全局出现处(保留 Match 块内的条件配置)，
@@ -447,6 +455,7 @@ list_keys_file() {
       ''|'#'*) printf '%3d) %s\n' "$_i" "$_l"; continue;;
     esac
     set -f
+    # shellcheck disable=SC2086
     set -- $_l
     set +f
     _type=${1:-?}
@@ -461,22 +470,31 @@ list_keys_file() {
 
 count_lines() { awk 'END{print NR+0}' "$1"; }
 
+finish_keys_update() {
+  _fu=$1; _ff=$2
+  chmod 600 "$_ff"
+  chown "$_fu":"$(id -gn "$_fu" 2>/dev/null)" "$_ff" 2>/dev/null
+  msg "当前该用户的公钥："
+  list_keys_file "$_ff"
+}
+
 #---------------------- 功能: 状态 ----------------------
 show_status() {
+  _dump=$(sshd_effective_dump)
   line
   msg "系统      : ${OS_NAME} ${OS_VER}"
   msg "配置文件  : ${CONFIG}"
   msg "sshd 程序 : ${SSHD_BIN:-未找到}"
   if ssh_running; then ok "服务状态  : 运行中"; else warn "服务状态  : 未运行"; fi
-  _ports=$(effective_ports)
+  _ports=$(effective_ports "$_dump")
   msg "监听端口  : ${_ports:-未知}"
-  msg "密码登录  : $(effective passwordauthentication)"
-  msg "密钥登录  : $(effective pubkeyauthentication)"
-  msg "Root 登录 : $(effective permitrootlogin)"
-  msg "键盘交互  : $(effective kbdinteractiveauthentication)"
-  for _h in /root $(ls -d /home/* 2>/dev/null); do
+  msg "密码登录  : $(effective passwordauthentication "$_dump")"
+  msg "密钥登录  : $(effective pubkeyauthentication "$_dump")"
+  msg "Root 登录 : $(effective permitrootlogin "$_dump")"
+  msg "键盘交互  : $(effective kbdinteractiveauthentication "$_dump")"
+  for _h in $(awk -F: '($1=="root" || ($3>=1000 && $7 !~ /(nologin|false)$/)) && !seen[$6]++ {print $6}' /etc/passwd 2>/dev/null); do
     [ -f "$_h/.ssh/authorized_keys" ] || continue
-    _n=$(grep -cE '^[[:space:]]*(ssh-|ecdsa-|sk-)' "$_h/.ssh/authorized_keys" 2>/dev/null)
+    _n=$(grep -cE '^[[:space:]]*(ssh-|ecdsa-|sk-)' "$_h/.ssh/authorized_keys" 2>/dev/null || true)
     msg "公钥数量  : $_h 共 ${_n:-0} 条"
   done
   line
@@ -629,11 +647,8 @@ import_key() {
     _added=$((_added + 1))
     ok "已添加: $(key_fp "$(extract_key_blob "$_k")")"
   done
-  chmod 600 "$_f"
-  chown "$_u":"$(id -gn "$_u" 2>/dev/null)" "$_f" 2>/dev/null
   msg "完成：新增 $_added 条，重复 $_dup 条，无效 $_bad 条"
-  msg "当前该用户的公钥："
-  list_keys_file "$_f"
+  finish_keys_update "$_u" "$_f"
 }
 
 #---------------------- 功能: 删除公钥 ----------------------
@@ -650,6 +665,8 @@ delete_keys() {
   _tmp=$(tmpfile) || return
   : > "$_tmp"
   _oldIFS=$IFS; IFS=','
+  set -f
+  # shellcheck disable=SC2086
   for _p in $_sel; do
     case "$_p" in
       all|ALL)
@@ -667,6 +684,7 @@ delete_keys() {
       *) if [ "$_p" -ge 1 ] && [ "$_p" -le "$_total" ]; then printf '%s\n' "$_p" >> "$_tmp"; else warn "超出范围: $_p"; fi;;
     esac
   done
+  set +f
   IFS=$_oldIFS
 
   _cnt=$(count_lines "$_tmp")
@@ -678,11 +696,8 @@ delete_keys() {
   awk -v list="$_tmp" 'BEGIN{ while ((getline n < list) > 0) del[n+0]=1 } !(NR in del)' "$_f" > "$_out"
   cat "$_out" > "$_f"
   rm -f "$_out" "$_tmp"
-  chmod 600 "$_f"
-  chown "$_u":"$(id -gn "$_u" 2>/dev/null)" "$_f" 2>/dev/null
   ok "已删除 $_cnt 条公钥"
-  msg "当前该用户的公钥："
-  list_keys_file "$_f"
+  finish_keys_update "$_u" "$_f"
 }
 
 #---------------------- 功能: 修改公钥 ----------------------
@@ -721,11 +736,8 @@ modify_key() {
   NEW="$_new" awk -v n="$_n" 'NR==n{print ENVIRON["NEW"]; next} {print}' "$_f" > "$_out"
   cat "$_out" > "$_f"
   rm -f "$_out"
-  chmod 600 "$_f"
-  chown "$_u":"$(id -gn "$_u" 2>/dev/null)" "$_f" 2>/dev/null
   ok "已修改第 $_n 条公钥"
-  msg "当前该用户的公钥："
-  list_keys_file "$_f"
+  finish_keys_update "$_u" "$_f"
 }
 
 #---------------------- 功能: 服务 ----------------------

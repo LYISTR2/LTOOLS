@@ -24,7 +24,7 @@ BASE=${TB_BASE:-https://raw.githubusercontent.com/$REPO/$BRANCH/traffic-burner}
 NORUN=0; UNINSTALL=0; PREFIX=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --prefix) PREFIX=${2:-}; shift 2 ;;
+    --prefix) [ $# -ge 2 ] || { printf '  [x] --prefix 需要目录参数\n' >&2; exit 1; }; PREFIX=$2; shift 2 ;;
     --no-run) NORUN=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     -h|--help)
@@ -82,6 +82,7 @@ say "安装目录: $PREFIX"
 mkdir -p "$PREFIX" || die "无法创建目录 $PREFIX"
 TMPD=$(mktemp -d 2>/dev/null) || TMPD=/tmp/tb-install.$$
 mkdir -p "$TMPD" || die "无法创建临时目录 $TMPD"
+trap 'rm -rf "$TMPD"' EXIT INT TERM
 
 say "下载核心脚本..."
 fetch "$BASE/traffic-burner.sh" "$TMPD/traffic-burner" \

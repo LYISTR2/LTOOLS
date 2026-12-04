@@ -166,15 +166,18 @@ do_check() {
 
 # ------------------------------------------------------------------- 工作 ---
 fetch() { # $1=url; 结果放全局 _rc
+  _url=$1
   _cpid=""
+  set -- -fsS --connect-timeout 10 --max-time "$MAXTIME"
+  if [ -n "$RATE" ] && [ "$RATE" != "0" ]; then
+    set -- "$@" --limit-rate "$RATE"
+  fi
   if [ "$MODE" = upload ]; then
     dd if=/dev/zero bs=1048576 count="$UP_CHUNK_MB" 2>/dev/null | \
-      curl -fsS --connect-timeout 10 --max-time "$MAXTIME" $RATEOPT \
-           -X POST --data-binary @- -H 'Content-Type: application/octet-stream' \
-           -o /dev/null "$1" 2>>"$LOGFILE" &
+      curl "$@" -X POST --data-binary @- -H 'Content-Type: application/octet-stream' \
+           -o /dev/null "$_url" 2>>"$LOGFILE" &
   else
-    curl -fsS -L --connect-timeout 10 --max-time "$MAXTIME" $RATEOPT \
-         -o /dev/null "$1" 2>>"$LOGFILE" &
+    curl "$@" -L -o /dev/null "$_url" 2>>"$LOGFILE" &
   fi
   _cpid=$!
   wait "$_cpid"; _rc=$?
@@ -229,9 +232,6 @@ if [ -n "$URLS_FILE" ]; then
   [ -r "$URLS_FILE" ] || { echo "URL 文件不可读: $URLS_FILE"; exit 1; }
   URLS="$URLS $(awk '!/^[ \t]*#/ && NF' "$URLS_FILE" | tr '\n' ' ')"
 fi
-
-RATEOPT=""
-if [ -n "$RATE" ] && [ "$RATE" != "0" ]; then RATEOPT="--limit-rate $RATE"; fi
 
 detect_os; detect_pkg; detect_init
 [ -n "$IFACE" ] || IFACE=$(detect_iface)

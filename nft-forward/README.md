@@ -144,6 +144,11 @@ nft-forward --diagnose
 ```
 
 ```bash
+# 从仓库更新本地 /usr/local/bin/nft-forward
+nft-forward --update
+```
+
+```bash
 # 帮助
 nft-forward --help
 ```
@@ -196,7 +201,7 @@ nft-forward --help
 仓库包含隔离测试脚本，使用独立 network namespace 和真实 nftables，不会修改宿主机规则：
 
 ```bash
-sudo ./tests/test.sh
+sudo ./nft-forward/tests/test.sh
 ```
 
 测试覆盖 Bash 语法、ShellCheck、EOF/参数处理、流量单位解析、sysctl 配置去重、配置生成、按端口 counter/quota、自动网卡识别、真实 DNAT/SNAT 数据传输、额度累计，以及重置后恢复转发。GitHub Actions 会在每次 push 和 pull request 时执行同一套测试。

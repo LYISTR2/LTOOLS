@@ -105,14 +105,14 @@ state_text() {
   fi
 }
 
-start_engine() { # $1 = 传给核心的参数串
+start_engine() { # $@ = 传给核心的参数
   if _sp=$(running_pid); then
     printf '  %s已有实例在运行 (pid %s)%s, 先停止 (菜单 6) 再启动\n' "$C_RD" "$_sp" "$C_R"
     return 1
   fi
   [ -f "$PIDFILE" ] && rm -f "$PIDFILE"
-  printf '  启动: %straffic-burner %s%s\n' "$C_B" "$1" "$C_R"
-  nohup sh "$CORE" $1 >"$OUTFILE" 2>&1 &
+  printf '  启动: %straffic-burner %s%s\n' "$C_B" "$*" "$C_R"
+  nohup sh "$CORE" "$@" >"$OUTFILE" 2>&1 &
   _bg=$!
   sleep 2
   if ! kill -0 "$_bg" 2>/dev/null; then
@@ -168,8 +168,8 @@ show_status() {
   fi
 }
 
-launch_confirm() { # $1 = 参数串
-  printf '  将执行: %straffic-burner %s%s\n' "$C_B" "$1" "$C_R"
+launch_confirm() { # $@ = 传给核心的参数
+  printf '  将执行: %straffic-burner %s%s\n' "$C_B" "$*" "$C_R"
   while :; do
     ask '  确认消耗流量? [y/N]' 'n'
     case "$REPLY" in
@@ -178,7 +178,7 @@ launch_confirm() { # $1 = 参数串
       *) printf '  请输入 y 或 n\n' ;;
     esac
   done
-  start_engine "$1"
+  start_engine "$@"
 }
 
 custom_run() {
@@ -192,25 +192,22 @@ custom_run() {
       *) printf '  请输入 0、1 或 2\n' ;;
     esac
   done
-  _mflag=; _uflag=
+  _url=
   if [ "$_mode" = 2 ]; then
     _modetxt=上传
     while :; do
       ask "  接收地址 (如 http://目标机:18080/up, 需能接收 POST)" ""
       if [ -n "$REPLY" ]; then
         _url=$(printf '%s' "$REPLY" | tr -d '[:space:]')
-        _uflag="-u $_url"
         break
       fi
       printf '  %s上传模式必须填接收地址%s\n' "$C_RD" "$C_R"
     done
-    _mflag="-m upload"
   else
     _modetxt=下载
     ask "  下载源列表 (回车=内置默认; 多个用空格或逗号分隔)" ""
     if [ -n "$REPLY" ]; then
       _url=$(printf '%s' "$REPLY" | tr '[:space:]' ',')
-      _uflag="-u $_url"
     fi
   fi
   ask_num "  时长秒 (0=不限, 手动停)" "0"
@@ -228,15 +225,19 @@ custom_run() {
   case "$REPLY" in
     '') ;;
     *[!0-9kKmMgG]*) printf '  %s限速格式不对(示例 1M), 已忽略%s\n' "$C_Y" "$C_R" ;;
-    *) _rate="-r $REPLY" ;;
+    *) _rate=$REPLY ;;
   esac
-  _args=$(printf '%s' "$_mflag $_uflag -d $_dur -t $_tgt -w $_w $_rate" | tr -s ' ' | sed 's/^ *//')
+
+  set -- -d "$_dur" -t "$_tgt" -w "$_w"
+  [ "$_mode" = 2 ] && set -- -m upload "$@"
+  [ -n "$_url" ] && set -- "$@" -u "$_url"
+  [ -n "$_rate" ] && set -- "$@" -r "$_rate"
+
   line
   printf '  模式: %s | 时长: %ss | 目标: %sMB | 并发: %s | 限速: %s\n' \
-    "$_modetxt" "$_dur" "$_tgt" "$_w" "${_rate#-r }"
-  [ -n "$_rate" ] || printf '  (限速: 不限)\n'
+    "$_modetxt" "$_dur" "$_tgt" "$_w" "${_rate:-不限}"
   line
-  launch_confirm "$_args"
+  launch_confirm "$@"
 }
 
 help_about() {
@@ -283,9 +284,9 @@ MENU
   _ch=$(printf '%s' "$_ch" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
   case "$_ch" in
     '') continue ;;
-    1) start_engine "-t 100" ;;
-    2) start_engine "-t 1000 -w 4" ;;
-    3) launch_confirm "-d 3600 -w 4"; enter ;;
+    1) start_engine -t 100 ;;
+    2) start_engine -t 1000 -w 4 ;;
+    3) launch_confirm -d 3600 -w 4; enter ;;
     4) custom_run; enter ;;
     5) show_status; enter ;;
     6) stop_active; enter ;;

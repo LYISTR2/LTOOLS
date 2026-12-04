@@ -158,12 +158,17 @@ detect_pkg_manager() {
     else echo unknown; fi
 }
 
-ensure_dependencies() {
-    local missing=() cmd
+missing_dependencies() {
+    local cmd
     for cmd in nft python3 ip ss sysctl modprobe curl; do
-        command -v "$cmd" &>/dev/null || missing+=("$cmd")
+        command -v "$cmd" &>/dev/null || echo "$cmd"
     done
-    [[ -r /etc/ssl/certs/ca-certificates.crt ]] || missing+=("ca-certificates")
+    [[ -r /etc/ssl/certs/ca-certificates.crt ]] || echo "ca-certificates"
+}
+
+ensure_dependencies() {
+    local -a missing=()
+    mapfile -t missing < <(missing_dependencies)
     (( ${#missing[@]} == 0 )) && return 0
 
     info "检测到缺少依赖: ${missing[*]}，准备自动安装..."
@@ -190,11 +195,8 @@ ensure_dependencies() {
             ;;
     esac
 
-    local still_missing=()
-    for cmd in nft python3 ip ss sysctl modprobe curl; do
-        command -v "$cmd" &>/dev/null || still_missing+=("$cmd")
-    done
-    [[ -r /etc/ssl/certs/ca-certificates.crt ]] || still_missing+=("ca-certificates")
+    local -a still_missing=()
+    mapfile -t still_missing < <(missing_dependencies)
     if (( ${#still_missing[@]} > 0 )); then
         err "依赖安装后仍缺少命令: ${still_missing[*]}"
         return 1
@@ -536,6 +538,16 @@ reload_rules() {
 }
 
 # ============== 内核与 systemd ==============
+set_sysctl_conf() {
+    local key="$1" value="$2" escaped=${1//./\\.}
+    mkdir -p "$(dirname "${SYSCTL_CONF}")" 2>/dev/null || true
+    if grep -qE "^[[:space:]]*${escaped}[[:space:]]*=" "${SYSCTL_CONF}" 2>/dev/null; then
+        sed -i -E "s|^[[:space:]]*${escaped}[[:space:]]*=.*|${key}=${value}|" "${SYSCTL_CONF}" 2>/dev/null || true
+    else
+        echo "${key}=${value}" >> "${SYSCTL_CONF}" 2>/dev/null || true
+    fi
+}
+
 enable_ip_forward() {
     if [[ "$(sysctl -n net.ipv4.ip_forward 2>/dev/null || echo 0)" != 1 ]]; then
         if sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1; then
@@ -544,21 +556,7 @@ enable_ip_forward() {
             warn "无法开启 IPv4 转发。"
         fi
     fi
-    mkdir -p "$(dirname "${SYSCTL_CONF}")" 2>/dev/null || true
-    if grep -qE '^[[:space:]]*net\.ipv4\.ip_forward[[:space:]]*=' "${SYSCTL_CONF}" 2>/dev/null; then
-        sed -i -E 's|^[[:space:]]*net\.ipv4\.ip_forward[[:space:]]*=.*|net.ipv4.ip_forward=1|' "${SYSCTL_CONF}" 2>/dev/null || true
-    else
-        echo 'net.ipv4.ip_forward=1' >> "${SYSCTL_CONF}" 2>/dev/null || true
-    fi
-}
-
-set_sysctl_conf() {
-    local key="$1" value="$2" escaped=${1//./\\.}
-    if grep -qE "^[[:space:]]*${escaped}[[:space:]]*=" "${SYSCTL_CONF}" 2>/dev/null; then
-        sed -i -E "s|^[[:space:]]*${escaped}[[:space:]]*=.*|${key}=${value}|" "${SYSCTL_CONF}"
-    else
-        echo "${key}=${value}" >> "${SYSCTL_CONF}"
-    fi
+    set_sysctl_conf net.ipv4.ip_forward 1
 }
 
 enable_bbr_fq() {
@@ -631,29 +629,31 @@ EOF
 }
 
 # ============== 流量统计 ==============
-get_nft_object_field() {
-    local kind="$1" name="$2" field="$3"
-    nft -j list "$kind" inet "${TABLE_NAME}_meter" "$name" 2>/dev/null | python3 -c '
-import json,sys
-kind,name,field=sys.argv[1:]
-try: data=json.load(sys.stdin)
-except Exception: print(0); raise SystemExit
-for item in data.get("nftables",[]):
-    obj=item.get(kind)
-    if obj and obj.get("name")==name:
-        print(obj.get(field,0)); raise SystemExit
-print(0)
-' "$kind" "$name" "$field" 2>/dev/null || echo 0
-}
-
-quota_used_for_port() {
-    local lport="$1" used
-    used=$(get_nft_object_field quota "monthly_${lport}" used)
-    if [[ "$used" =~ ^[0-9]+$ ]]; then
-        echo "$used"
-    else
-        echo 0
-    fi
+load_meter_stats() {
+    NFT_COUNTERS=()
+    NFT_QUOTAS=()
+    local kind name val
+    while IFS=$'\t' read -r kind name val; do
+        [[ -n "$name" && "$val" =~ ^[0-9]+$ ]] || continue
+        if [[ "$kind" == counter ]]; then
+            NFT_COUNTERS["$name"]="$val"
+        elif [[ "$kind" == quota ]]; then
+            NFT_QUOTAS["$name"]="$val"
+        fi
+    done < <(
+        nft -j list table inet "${TABLE_NAME}_meter" 2>/dev/null | python3 -c '
+import json, sys
+try: data = json.load(sys.stdin)
+except Exception: raise SystemExit
+for item in data.get("nftables", []):
+    if "counter" in item and isinstance(item["counter"], dict) and "name" in item["counter"]:
+        c = item["counter"]
+        print("counter", c["name"], c.get("bytes", 0), sep="\t")
+    elif "quota" in item and isinstance(item["quota"], dict) and "name" in item["quota"]:
+        q = item["quota"]
+        print("quota", q["name"], q.get("used", 0), sep="\t")
+' 2>/dev/null || true
+    )
 }
 
 show_traffic() {
@@ -667,29 +667,33 @@ show_traffic() {
         show_iface_traffic
         return
     fi
+    local -A NFT_COUNTERS=() NFT_QUOTAS=()
+    load_meter_stats
+    local default_iface
+    default_iface=$(get_default_iface)
+
     printf "%-8s %-18s %-14s %-14s %-14s %-14s %-8s %-12s\n" "端口" "目标" "上传" "下载" "合计" "月限额" "状态" "入站网卡"
     echo "────────────────────────────────────────────────────────────────────────────────────────────────"
-    local rule lport dip dport note limit iface upload download total quota_used status display_iface
+    local rule lport dip dport note limit iface upload download total quota_used status display_iface limit_str
     for rule in "${RULES[@]}"; do
         IFS='|' read -r lport dip dport note limit iface <<< "$rule"
         limit="${limit:-0}"
         iface="${iface:-auto}"
-        upload=$(get_nft_object_field counter "upload_${lport}" bytes)
-        download=$(get_nft_object_field counter "download_${lport}" bytes)
+        upload="${NFT_COUNTERS["upload_${lport}"]:-0}"
+        download="${NFT_COUNTERS["download_${lport}"]:-0}"
         total=$((upload + download))
         quota_used=0
         status=正常
         if (( limit > 0 )); then
-            quota_used=$(quota_used_for_port "$lport")
+            quota_used="${NFT_QUOTAS["monthly_${lport}"]:-0}"
             (( quota_used >= limit )) && status=已停
         fi
         display_iface="$iface"
-        [[ "$display_iface" == auto ]] && display_iface="auto:$(get_default_iface)"
-        local limit_text
-        limit_text=$(limit_text "$limit")
+        [[ "$display_iface" == auto ]] && display_iface="auto:${default_iface}"
+        limit_str=$(limit_text "$limit")
         printf "%-8s %-18s %-14s %-14s %-14s %-14s %-8s %-12s\n" \
             "$lport" "${dip}:${dport}" "$(format_bytes "$upload")" "$(format_bytes "$download")" \
-            "$(format_bytes "$total")" "$limit_text" "$status" "$display_iface"
+            "$(format_bytes "$total")" "$limit_str" "$status" "$display_iface"
     done
     echo ""
     show_iface_traffic
@@ -795,15 +799,15 @@ do_install() {
 }
 
 do_list_table() {
-    local idx=1 rule lport dip dport note limit iface limit_text
+    local idx=1 rule lport dip dport note limit iface limit_str
     printf "\n%-6s %-10s %-22s %-16s %-12s %s\n" "序号" "本机端口" "目标地址" "月流量限制" "入站网卡" "备注"
     echo "────────────────────────────────────────────────────────────────────────────────────────"
     for rule in "${RULES[@]}"; do
         IFS='|' read -r lport dip dport note limit iface <<< "$rule"
         limit="${limit:-0}"
         iface="${iface:-auto}"
-        limit_text=$(limit_text "$limit")
-        printf "%-6s %-10s %-22s %-16s %-12s %s\n" "$idx" "$lport" "${dip}:${dport}" "$limit_text" "$iface" "${note:--}"
+        limit_str=$(limit_text "$limit")
+        printf "%-6s %-10s %-22s %-16s %-12s %s\n" "$idx" "$lport" "${dip}:${dport}" "$limit_str" "$iface" "${note:--}"
         ((idx++))
     done
 }
@@ -939,6 +943,26 @@ main_menu() {
     done
 }
 
+do_self_update() {
+    local tmp
+    info "正在从仓库获取最新版 nft-forward..."
+    tmp=$(download_script) || { err "下载失败，请检查网络连接。"; return 1; }
+    if ! bash -n "$tmp"; then
+        err "下载的脚本未通过语法检查，已取消更新。"
+        rm -f "$tmp"
+        return 1
+    fi
+    if install -m 0755 "$tmp" "${LOCAL_BIN}"; then
+        rm -f "$tmp"
+        info "已更新至 ${LOCAL_BIN}。"
+        log_action "更新本地脚本 ${LOCAL_BIN}"
+    else
+        rm -f "$tmp"
+        err "无法写入 ${LOCAL_BIN}。"
+        return 1
+    fi
+}
+
 usage() {
     cat <<EOF
 用法: nft-forward [命令]
@@ -947,6 +971,7 @@ usage() {
   --reset-traffic    重置所有端口计数与月度限额
   --install-timer    安装/修复每月 1 日自动重置 timer
   --diagnose         运行诊断
+  --update           从仓库更新本地 ${LOCAL_BIN}
   --help             显示帮助
 
 无参数时进入交互式菜单。
@@ -961,6 +986,7 @@ case "${1:-}" in
         ;;
     --install-timer) install_reset_timer ;;
     --diagnose) do_diagnose ;;
+    --update) do_self_update ;;
     --help|-h) usage ;;
     "") main_menu ;;
     *) err "未知参数: $1"; usage; exit 2 ;;

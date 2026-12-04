@@ -30,7 +30,7 @@ bash ltools.sh
 
 - BBR 使用 [Eric86777/vps-tcp-tune](https://github.com/Eric86777/vps-tcp-tune)。
 - 节点管理和端口流量管理每次从 [singbox-lite](https://github.com/0xdabiaoge/singbox-lite)、[realm-xwPF](https://github.com/zywe03/realm-xwPF) 下载，失败不运行旧版；为兼容上游定时任务，保留稳定安装路径。
-- 自有工具：[NFT 转发](nft-forward/README.md)、[SSH 管理](ssh-manager/README.md)、[流量工具](traffic-burner/README.md)。SSH 菜单每次获取最新版；重新选择菜单 `15` 更新流量工具；NFT 首次安装后使用本地版本，可在工具内更新。
+- 自有工具：[NFT 转发](nft-forward/README.md)、[SSH 管理](ssh-manager/README.md)、[流量工具](traffic-burner/README.md)。SSH 菜单每次获取最新版；重新选择菜单 `15` 更新流量工具；NFT 首次安装后使用本地版本，执行 `sudo nft-forward --update` 即可更新。
 
 曾从旧独立仓库安装 NFT 工具的用户，执行一次迁移（root 用户去掉 `sudo`）：
 

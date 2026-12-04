@@ -20,6 +20,7 @@ test_static_and_cli() {
     fi
 
     "${SCRIPT}" --help | grep -q -- '--traffic'
+    "${SCRIPT}" --help | grep -q -- '--update'
 
     set +e
     "${SCRIPT}" --unknown >/tmp/nft-forward-test-unknown.out 2>&1
@@ -156,10 +157,12 @@ ip route add default via 192.0.2.1 dev wan0 || true
 # Add one port with a 1 KiB monthly limit. The blank line accepts auto interface.
 printf '3\n12345\n198.51.100.20\n23456\ntest\n1K\n\nY\n12\n' | "${SCRIPT}" >/tmp/nft-forward-runtime-add.out
 
-nft list table ip port_forward | grep -q 'iifname "wan0" tcp dport 12345 dnat to 198.51.100.20:23456'
-nft list table inet port_forward_meter | grep -q 'quota monthly_12345'
-nft list table inet port_forward_meter | grep -q 'counter upload_12345'
-nft list table inet port_forward_meter | grep -q 'counter download_12345'
+nat_out=$(nft list table ip port_forward)
+meter_out=$(nft list table inet port_forward_meter)
+grep -q 'iifname "wan0" tcp dport 12345 dnat to 198.51.100.20:23456' <<< "$nat_out"
+grep -q 'quota monthly_12345' <<< "$meter_out"
+grep -q 'counter upload_12345' <<< "$meter_out"
+grep -q 'counter download_12345' <<< "$meter_out"
 upload_line=$(nft -a list chain inet port_forward_meter forward_meter | awk '/counter name "upload_12345"/ {print NR; exit}')
 quota_line=$(nft -a list chain inet port_forward_meter forward_meter | awk '/quota name "monthly_12345" drop/ {print NR; exit}')
 [[ -n "$upload_line" && -n "$quota_line" && "$upload_line" -lt "$quota_line" ]]
