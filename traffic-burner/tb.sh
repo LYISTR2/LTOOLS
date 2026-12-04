@@ -27,7 +27,7 @@ case "$0" in
        _self_dir=${_self_dir%/*} ;;
 esac
 [ -n "$_self_dir" ] || _self_dir="."
-_self_dir=$(CDPATH= cd "$_self_dir" 2>/dev/null && pwd) || _self_dir="."
+_self_dir=$(CDPATH='' cd "$_self_dir" 2>/dev/null && pwd) || _self_dir="."
 
 CORE=""
 for _c in "$_self_dir/traffic-burner.sh" "$_self_dir/traffic-burner"; do

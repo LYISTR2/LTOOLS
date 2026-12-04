@@ -252,6 +252,7 @@ printf '%s\n' "$$" > "$PIDFILE"
 rm -f "$STOPFLAG"
 
 stopped=0; WPIDS=""
+# shellcheck disable=SC2317
 on_signal() {
   stopped=1
   : > "$STOPFLAG"

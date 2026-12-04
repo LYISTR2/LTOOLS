@@ -130,6 +130,7 @@ ssh_running() {
   elif command -v pgrep >/dev/null 2>&1; then
     pgrep -x sshd >/dev/null 2>&1
   else
+    # shellcheck disable=SC2009
     ps w 2>/dev/null | grep -q '[s]shd'
   fi
 }
@@ -401,9 +402,10 @@ rewrite_comment() {
 #---------------------- 用户与文件 ----------------------
 choose_user() {
   printf '系统中可登录用户: root' >&2
-  for _u in $(awk -F: '$3>=1000 && $7 !~ /(nologin|false)$/ {print $1}' /etc/passwd); do
-    printf ' %s' "$_u" >&2
-  done
+  awk -F: '$3>=1000 && $7 !~ /(nologin|false)$/ {print $1}' /etc/passwd | \
+    while IFS= read -r _u; do
+      printf ' %s' "$_u" >&2
+    done
   printf '\n' >&2
   _u=$(ask "目标用户" "root")
   case "$_u" in
@@ -492,11 +494,12 @@ show_status() {
   msg "密钥登录  : $(effective pubkeyauthentication "$_dump")"
   msg "Root 登录 : $(effective permitrootlogin "$_dump")"
   msg "键盘交互  : $(effective kbdinteractiveauthentication "$_dump")"
-  for _h in $(awk -F: '($1=="root" || ($3>=1000 && $7 !~ /(nologin|false)$/)) && !seen[$6]++ {print $6}' /etc/passwd 2>/dev/null); do
-    [ -f "$_h/.ssh/authorized_keys" ] || continue
-    _n=$(grep -cE '^[[:space:]]*(ssh-|ecdsa-|sk-)' "$_h/.ssh/authorized_keys" 2>/dev/null || true)
-    msg "公钥数量  : $_h 共 ${_n:-0} 条"
-  done
+  awk -F: '($1=="root" || ($3>=1000 && $7 !~ /(nologin|false)$/)) && !seen[$6]++ {print $6}' /etc/passwd 2>/dev/null | \
+    while IFS= read -r _h; do
+      [ -f "$_h/.ssh/authorized_keys" ] || continue
+      _n=$(grep -cE '^[[:space:]]*(ssh-|ecdsa-|sk-)' "$_h/.ssh/authorized_keys" 2>/dev/null || true)
+      msg "公钥数量  : $_h 共 ${_n:-0} 条"
+    done
   line
 }
 
@@ -579,7 +582,7 @@ change_port() {
   _new=$(ask "新端口 (1-65535，0 取消)" "0")
   [ "$_new" = 0 ] && return
   case "$_new" in ''|*[!0-9]*) err "端口必须是数字"; return;; esac
-  [ "$_new" -ge 1 ] && [ "$_new" -le 65535 ] || { err "端口范围 1-65535"; return; }
+  if [ "$_new" -lt 1 ] || [ "$_new" -gt 65535 ]; then err "端口范围 1-65535"; return; fi
   case " $_ports " in *" $_new "*) warn "配置中已包含该端口"; return;; esac
 
   if port_in_use "$_new"; then
