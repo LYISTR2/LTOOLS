@@ -1,0 +1,21 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  shell:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install test dependencies
+        run: sudo apt-get update && sudo apt-get install -y nftables shellcheck iproute2 netcat-openbsd dash
+      - name: Syntax and ShellCheck lint
+        run: |
+          bash -n ltools.sh nft-forward/nft-forward.sh nft-forward/tests/test.sh
+          dash -n ssh-manager/ssh-manager.sh traffic-burner/traffic-burner.sh traffic-burner/tb.sh traffic-burner/install.sh
+          shellcheck -x ltools.sh nft-forward/nft-forward.sh nft-forward/tests/test.sh \
+            ssh-manager/ssh-manager.sh traffic-burner/traffic-burner.sh traffic-burner/tb.sh traffic-burner/install.sh
+      - name: Run nft-forward isolated tests
+        run: sudo ./nft-forward/tests/test.sh
