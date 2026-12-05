@@ -41,7 +41,7 @@ if [ -z "$CORE" ]; then
   exit 1
 fi
 
-# 参数透传: tb -c / tb -t 500 ...
+# 参数透传: tb -c / tb -r 10 -d 60 ...
 if [ $# -gt 0 ]; then
   exec sh "$CORE" "$@"
 fi
@@ -83,6 +83,53 @@ ask_num() {
   done
 }
 
+# 速率输入(默认单位 MB/s; 支持小数或 k/M/G 后缀, 0=不限)
+ask_rate() {
+  while :; do
+    ask "$1" "$2"
+    _parsed=$(awk -v s="$REPLY" 'BEGIN{
+      if (s !~ /^[0-9]+([.][0-9]+)?[kKmMgG]?$/) exit 1
+      unit = ""
+      num_str = s
+      if (s ~ /[kKmMgG]$/) {
+        unit = substr(s, length(s), 1)
+        num_str = substr(s, 1, length(s) - 1)
+      }
+      val = num_str + 0
+      if (val == 0) {
+        printf "0|不限\n"
+        exit 0
+      }
+      if (unit == "k" || unit == "K") {
+        bps = val * 1000
+        label = num_str " KB/s"
+      } else if (unit == "g" || unit == "G") {
+        bps = val * 1000000000
+        label = num_str " GB/s"
+      } else {
+        bps = val * 1000000
+        label = num_str " MB/s"
+      }
+      bps_int = sprintf("%.0f", bps)
+      if (bps_int + 0 < 1000) exit 2
+      printf "%s|%s\n", bps_int, label
+    }' 2>/dev/null) && {
+      RATE_BPS=${_parsed%%|*}
+      RATE_LABEL=${_parsed#*|}
+      return 0
+    }
+    printf '  %s限速格式无效 (示例: 10 / 0.5 / 500k / 0=不限, 非零需 >= 1 KB/s)%s\n' "$C_RD" "$C_R"
+  done
+}
+
+format_est() { # $1=bps $2=duration_s
+  awk -v bps="$1" -v dur="$2" 'BEGIN{
+    b = (bps + 0) * (dur + 0)
+    if (b >= 1000000000) printf "~%.2f GB", b / 1000000000
+    else printf "~%.1f MB", b / 1000000
+  }'
+}
+
 enter() {
   printf '\n  %s(回车继续)%s ' "$C_D" "$C_R"
   REPLY=; IFS= read -r REPLY || true
@@ -114,8 +161,13 @@ start_engine() { # $@ = 传给核心的参数
   printf '  启动: %straffic-burner %s%s\n' "$C_B" "$*" "$C_R"
   nohup sh "$CORE" "$@" >"$OUTFILE" 2>&1 &
   _bg=$!
-  sleep 2
+  sleep 1
   if ! kill -0 "$_bg" 2>/dev/null; then
+    if [ -f "$OUTFILE" ] && grep -q '汇总 (' "$OUTFILE" 2>/dev/null; then
+      printf '  %s任务已运行结束%s, 最近输出:\n' "$C_G" "$C_R"
+      tail -n 6 "$OUTFILE" | sed 's/^/    /'
+      return 0
+    fi
     printf '  %s启动失败或立即退出%s, 最近输出:\n' "$C_RD" "$C_R"
     [ -f "$OUTFILE" ] && tail -n 8 "$OUTFILE"
     return 1
@@ -210,32 +262,31 @@ custom_run() {
       _url=$(printf '%s' "$REPLY" | tr '[:space:]' ',')
     fi
   fi
-  ask_num "  时长秒 (0=不限, 手动停)" "0"
-  _dur=$REPLY
-  ask_num "  目标流量 MB (0=不限, 达到自动停)" "0"
-  _tgt=$REPLY
-  if [ "$_dur" = 0 ] && [ "$_tgt" = 0 ]; then
-    printf '  %s提示: 时长与目标都不限, 将一直跑到手动停止 (菜单 6)%s\n' "$C_Y" "$C_R"
-  fi
-  ask_num "  并发数" "2"
-  _w=$REPLY
-  [ "$_w" -ge 1 ] || _w=2
-  ask "  每并发限速 (如 1M / 500k; 回车=不限)" ""
-  _rate=
-  case "$REPLY" in
-    '') ;;
-    *[!0-9kKmMgG]*) printf '  %s限速格式不对(示例 1M), 已忽略%s\n' "$C_Y" "$C_R" ;;
-    *) _rate=$REPLY ;;
-  esac
 
-  set -- -d "$_dur" -t "$_tgt" -w "$_w"
+  RATE_BPS=0; RATE_LABEL="10 MB/s"
+  ask_rate "  限速 MB/s (支持小数如 0.5; 0=不限)" "10"
+  _rate=$REPLY
+
+  ask_num "  时长秒 (0=不限, 手动停)" "60"
+  _dur=$REPLY
+  if [ "$_dur" = 0 ]; then
+    printf '  %s提示: 时长不限，将一直运行到手动停止 (菜单 6)%s\n' "$C_Y" "$C_R"
+  fi
+
+  if [ "$RATE_BPS" != "0" ] && [ "$_dur" -gt 0 ]; then
+    _est=$(format_est "$RATE_BPS" "$_dur")
+  else
+    _est="不限"
+  fi
+  if [ "$_dur" -gt 0 ]; then _durtxt="${_dur}s"; else _durtxt="不限"; fi
+
+  set -- -r "$_rate" -d "$_dur"
   [ "$_mode" = 2 ] && set -- -m upload "$@"
   [ -n "$_url" ] && set -- "$@" -u "$_url"
-  [ -n "$_rate" ] && set -- "$@" -r "$_rate"
 
   line
-  printf '  模式: %s | 时长: %ss | 目标: %sMB | 并发: %s | 限速: %s\n' \
-    "$_modetxt" "$_dur" "$_tgt" "$_w" "${_rate:-不限}"
+  printf '  模式: %s | 限速: %s | 时长: %s | 预计流量: %s\n' \
+    "$_modetxt" "$RATE_LABEL" "$_durtxt" "$_est"
   line
   launch_confirm "$@"
 }
@@ -246,12 +297,14 @@ help_about() {
   用法速览
     tb            打开本菜单
     tb <参数>     直接透传给核心, 例如:
-      tb -c                   平台自检
-      tb -t 500 -w 4          目标 500MB, 4 并发
-      tb -d 3600 -r 10M       1 小时, 每并发限速 10MB/s
-      tb -h                   核心脚本完整帮助
+      tb -c                             平台自检
+      tb -r 10 -d 60                    限速 10 MB/s, 运行 60 秒
+      tb -r 0.5 -d 600                  限速 0.5 MB/s, 运行 10 分钟
+      tb -r 0 -d 30                     不限速, 运行 30 秒
+      tb -m upload -r 5 -d 60 -u http://目标机:18080/up
+      tb -h                             核心脚本完整帮助
 
-  核心参数: -d 时长秒   -t 目标MB   -w 并发数   -r 限速(如 20M)
+  核心参数: -r 限速(MB/s, 0=不限)   -d 时长秒(0=不限)   -t 可选流量上限(MB)
             -u URL(逗号分隔)  -f URL文件  -m download|upload
             -i 网卡   -l 日志文件   -c 平台自检
 
@@ -269,10 +322,10 @@ while :; do
   printf ' %straffic-burner 控制台%s   状态: %s\n' "$C_B" "$C_R" "$(state_text)"
   printf '%s' "$C_C"; line; printf '%s' "$C_R"
   cat <<'MENU'
-  1) 下载 100 MB       (2 并发，选中即启动)
-  2) 下载 1000 MB      (4 并发，选中即启动)
-  3) 持续下载 1 小时   (4 并发，不限流量，需确认)
-  4) 自定义运行        (下载/上传, 时长/流量/并发/限速)
+  1) 下载  5 MB/s ·   30 秒  (约 150 MB，选中即启动)
+  2) 下载 10 MB/s ·  100 秒  (约 1 GB，选中即启动)
+  3) 下载 10 MB/s · 3600 秒  (1 小时约 36 GB，需确认)
+  4) 自定义运行              (下载/上传，设置限速 MB/s 与时长秒)
   5) 查看状态
   6) 停止
   7) 平台自检
@@ -284,9 +337,9 @@ MENU
   _ch=$(printf '%s' "$_ch" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
   case "$_ch" in
     '') continue ;;
-    1) start_engine -t 100 ;;
-    2) start_engine -t 1000 -w 4 ;;
-    3) launch_confirm -d 3600 -w 4; enter ;;
+    1) start_engine -r 5 -d 30; enter ;;
+    2) start_engine -r 10 -d 100; enter ;;
+    3) launch_confirm -r 10 -d 3600; enter ;;
     4) custom_run; enter ;;
     5) show_status; enter ;;
     6) stop_active; enter ;;
